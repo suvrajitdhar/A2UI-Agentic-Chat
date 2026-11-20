@@ -10,6 +10,8 @@ import { applyToSession } from './session.js';
 import { validateServerMessage, messageKind, surfaceIdOf, BASIC_CATALOG_ID } from './a2ui.js';
 
 const HEARTBEAT_MS = 15_000;
+// LOG_SSE=1 prints every outgoing SSE event to the console; LOG_SSE=pretty pretty-prints the JSON.
+const LOG_SSE = (process.env.LOG_SSE ?? '').toLowerCase();
 
 export function openSse(req, res, session) {
   res.writeHead(200, {
@@ -29,6 +31,10 @@ export function openSse(req, res, session) {
   const write = (event, data) => {
     if (res.writableEnded || abort.signal.aborted) return false;
     res.write(`id: ${++seq}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    if (LOG_SSE && LOG_SSE !== '0' && LOG_SSE !== 'false') {
+      const body = LOG_SSE === 'pretty' ? JSON.stringify(data, null, 2) : JSON.stringify(data);
+      console.log(`[sse ${session.id.slice(0, 8)} #${seq}] ${event}: ${body}`);
+    }
     return true;
   };
 
