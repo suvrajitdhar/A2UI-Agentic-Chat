@@ -3,6 +3,7 @@ package com.sdz.smpl.a2ui.data.remote
 import com.sdz.smpl.a2ui.data.remote.dto.HealthDto
 import com.sdz.smpl.a2ui.data.remote.sse.ServerSentEvent
 import com.sdz.smpl.a2ui.data.remote.sse.SseEventParser
+import com.sdz.smpl.a2ui.util.AppLog
 import io.ktor.client.HttpClient
 import io.ktor.client.request.accept
 import io.ktor.client.request.get
@@ -15,6 +16,7 @@ import io.ktor.http.content.TextContent
 import io.ktor.http.isSuccess
 import io.ktor.utils.io.readLine
 import kotlinx.coroutines.flow.Flow
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -61,8 +63,18 @@ class AgentApi(
      * @throws AgentApiException on a non-2xx response; Ktor/IO exceptions if unreachable.
      */
     suspend fun health(): HealthDto {
-        val response = client.get("$baseUrl$HEALTH_PATH")
+        AppLog.i(TAG, "--> GET $baseUrl$HEALTH_PATH")
+        val response = try {
+            client.get("$baseUrl$HEALTH_PATH")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.w(TAG, "health check failed: cannot reach $baseUrl (${e::class.simpleName}: ${e.message})", e)
+            throw e
+        }
         val text = response.bodyAsText()
+        AppLog.i(TAG, "<-- ${response.status.value} $HEALTH_PATH")
+        AppLog.d(TAG, "health: $text")
         if (!response.status.isSuccess()) throw AgentApiException(response.status.value, text)
         return json.decodeFromString(text)
     }
@@ -73,29 +85,67 @@ class AgentApi(
      */
     private fun streamTurn(path: String, body: JsonObject, onSessionId: (String) -> Unit): Flow<ServerSentEvent> =
         flow {
-            client.preparePost("$baseUrl$path") {
-                accept(ContentType.Text.EventStream)
-                setBody(TextContent(body.toString(), ContentType.Application.Json))
-            }.execute { response ->
-                if (!response.status.isSuccess()) {
-                    throw AgentApiException(response.status.value, response.bodyAsText())
-                }
-                response.headers[SESSION_HEADER]?.let(onSessionId)
+            val started = System.currentTimeMillis()
+            val elapsed = { System.currentTimeMillis() - started }
+            var events = 0
+            AppLog.i(TAG, "--> POST $path (${body.toString().length} bytes)")
+            AppLog.d(TAG, "request body: ${AppLog.clip(body.toString(), 4_000)}")
+            try {
+                client.preparePost("$baseUrl$path") {
+                    accept(ContentType.Text.EventStream)
+                    setBody(TextContent(body.toString(), ContentType.Application.Json))
+                }.execute { response ->
+                    val sessionId = response.headers[SESSION_HEADER]
+                    AppLog.i(TAG, "<-- ${response.status.value} $path in ${elapsed()}ms session=${sessionId?.take(8)}")
+                    if (!response.status.isSuccess()) {
+                        val errorBody = response.bodyAsText()
+                        AppLog.w(TAG, "server rejected $path: HTTP ${response.status.value} ${AppLog.clip(errorBody, 1_000)}")
+                        throw AgentApiException(response.status.value, errorBody)
+                    }
+                    sessionId?.let(onSessionId)
 
-                val channel = response.bodyAsChannel()
-                val parser = SseEventParser()
-                while (true) {
-                    val line = channel.readLine() ?: break
-                    parser.feed(line)?.let { emit(it) }
+                    val channel = response.bodyAsChannel()
+                    val parser = SseEventParser()
+                    while (true) {
+                        val line = channel.readLine() ?: break
+                        parser.feed(line)?.let { event ->
+                            events++
+                            logEvent(event, elapsed())
+                            emit(event)
+                        }
+                    }
+                    parser.finish()?.let { event ->
+                        events++
+                        logEvent(event, elapsed())
+                        emit(event)
+                    }
                 }
-                parser.finish()?.let { emit(it) }
+                AppLog.i(TAG, "stream $path closed after ${elapsed()}ms, $events events")
+            } catch (e: CancellationException) {
+                AppLog.i(TAG, "stream $path cancelled after ${elapsed()}ms, $events events")
+                throw e
+            } catch (e: AgentApiException) {
+                throw e // already logged above
+            } catch (e: Exception) {
+                AppLog.e(TAG, "stream $path failed after ${elapsed()}ms, $events events: ${e::class.simpleName}: ${e.message}", e)
+                throw e
             }
         }
+
+    /** Logs one received SSE event: errors always, everything else in debug builds. */
+    private fun logEvent(event: ServerSentEvent, atMillis: Long) {
+        if (event.event == "error") {
+            AppLog.w(TAG, "server error event at ${atMillis}ms: ${AppLog.clip(event.data, 2_000)}")
+        } else {
+            AppLog.d(TAG, "event #${event.id ?: "-"} ${event.event} at ${atMillis}ms: ${AppLog.clip(event.data, 1_000)}")
+        }
+    }
 
     private companion object {
         const val CHAT_PATH = "/api/agent/chat"
         const val EVENT_PATH = "/api/agent/event"
         const val HEALTH_PATH = "/health"
         const val SESSION_HEADER = "X-Session-Id"
+        const val TAG = "Http"
     }
 }

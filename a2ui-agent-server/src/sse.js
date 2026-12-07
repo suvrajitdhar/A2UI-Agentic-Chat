@@ -8,6 +8,7 @@
 //          done   – {"sessionId": "..."} turn complete; the server closes the stream
 import { applyToSession } from './session.js';
 import { validateServerMessage, messageKind, surfaceIdOf, BASIC_CATALOG_ID } from './a2ui.js';
+import { logger, clip } from './log.js';
 
 const HEARTBEAT_MS = 15_000;
 // LOG_SSE=1 prints every outgoing SSE event to the console; LOG_SSE=pretty pretty-prints the JSON.
@@ -27,13 +28,20 @@ export function openSse(req, res, session) {
   const heartbeat = setInterval(() => res.write(': ping\n\n'), HEARTBEAT_MS);
   res.on('close', () => { clearInterval(heartbeat); abort.abort(); });
 
+  const log = logger('sse', session.id);
+  const stats = { events: 0, a2ui: 0, rejected: 0 };
   let seq = 0;
   const write = (event, data) => {
-    if (res.writableEnded || abort.signal.aborted) return false;
+    if (res.writableEnded || abort.signal.aborted) {
+      log.debug(`dropped "${event}" event: client already disconnected`);
+      return false;
+    }
     res.write(`id: ${++seq}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    stats.events++;
+    if (event === 'error') log.warn(`#${seq} error sent to app: ${data.message}`);
     if (LOG_SSE && LOG_SSE !== '0' && LOG_SSE !== 'false') {
       const body = LOG_SSE === 'pretty' ? JSON.stringify(data, null, 2) : JSON.stringify(data);
-      console.log(`[sse ${session.id.slice(0, 8)} #${seq}] ${event}: ${body}`);
+      log.info(`#${seq} ${event}: ${body}`);
     }
     return true;
   };
@@ -41,6 +49,8 @@ export function openSse(req, res, session) {
   return {
     signal: abort.signal,
     get closed() { return abort.signal.aborted || res.writableEnded; },
+    /** Counters for the end-of-turn log line. */
+    stats,
     text: (text) => write('text', { text }),
     status: (text) => write('status', { text }),
 
@@ -52,18 +62,25 @@ export function openSse(req, res, session) {
       const kind = messageKind(msg);
       const sid = surfaceIdOf(msg);
       const surface = session.surfaces.get(sid);
+      const reject = (errors) => {
+        stats.rejected++;
+        log.warn(`rejected ${kind ?? 'unknown'} for surface "${sid}" (${owner}): ${errors.join('; ')}`);
+        if (log.debugEnabled) log.debug('rejected message:', clip(msg, 2000));
+        return { ok: false, errors };
+      };
       if (kind && kind !== 'createSurface' && !surface) {
-        return { ok: false, errors: [`surface "${sid}" does not exist; send createSurface first`] };
+        return reject([`surface "${sid}" does not exist; send createSurface first`]);
       }
       if (kind === 'createSurface' && surface) {
-        return { ok: false, errors: [`surface "${sid}" already exists; use updateComponents or deleteSurface first`] };
+        return reject([`surface "${sid}" already exists; use updateComponents or deleteSurface first`]);
       }
       const catalogId = kind === 'createSurface' ? msg.createSurface.catalogId : surface?.catalogId;
       if (!skipValidation) {
         const v = validateServerMessage(msg, { catalogId: catalogId ?? BASIC_CATALOG_ID });
-        if (!v.ok) return v;
+        if (!v.ok) return reject(v.errors);
       }
       if (!write('a2ui', msg)) return { ok: false, errors: ['client disconnected'] };
+      stats.a2ui++;
       applyToSession(session, msg, owner);
       return { ok: true, errors: [] };
     },

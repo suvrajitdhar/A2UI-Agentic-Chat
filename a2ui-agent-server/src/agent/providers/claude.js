@@ -3,6 +3,7 @@
 //   CLAUDE_MODEL       default claude-opus-5-5
 //   CLAUDE_EFFORT      low | medium | high | xhigh | max (default low: fastest first component for live UI)
 import Anthropic from '@anthropic-ai/sdk';
+import { logger } from '../../log.js';
 
 /**
  * @param {Record<string, string | undefined>} env
@@ -51,7 +52,7 @@ export function createClaudeProvider(env, { explicit }) {
         throw new Error(`Claude declined this request${category ? ` (${category})` : ''}.`);
       }
       if (message.stop_reason === 'max_tokens') {
-        console.warn('[claude] reply hit max_tokens; the last UI line may be incomplete');
+        logger('llm').warn('claude reply hit max_tokens; the last UI line may be incomplete');
       }
     },
   };

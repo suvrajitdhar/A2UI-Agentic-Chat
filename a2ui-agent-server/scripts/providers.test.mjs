@@ -6,6 +6,8 @@ import http from 'node:http';
 import { selectProvider } from '../src/agent/providers/index.js';
 import { createClaudeProvider } from '../src/agent/providers/claude.js';
 import { createCustomProvider } from '../src/agent/providers/custom.js';
+import { geminiThinkingConfig } from '../src/agent/providers/gemini.js';
+import { describeProviderError } from '../src/agent/providers/errors.js';
 
 const servers = [];
 // closeAllConnections: keep-alive sockets would otherwise keep the test process running.
@@ -173,4 +175,29 @@ test('agent: an LLM turn via the custom provider builds a validated surface', as
   assert.equal(events.filter(([e]) => e === 'a2ui').length, 3);
   assert.equal(session.surfaces.get('todo').dataModel.title, 'Todos');
   assert.deepEqual(session.history.map((t) => t.role), ['user', 'assistant']);
+});
+
+test('gemini: thinking config matches the model generation', () => {
+  // Gemini 2.x: thinking off via budget; Gemini 3.x+ rejects thinkingBudget: 0 with 400 INVALID_ARGUMENT.
+  assert.deepEqual(geminiThinkingConfig('gemini-2.5-flash', 'high'), { thinkingBudget: 0 });
+  assert.deepEqual(geminiThinkingConfig('gemini-3.5-flash-lite', undefined), { thinkingLevel: 'minimal' });
+  assert.deepEqual(geminiThinkingConfig('gemini-3.5-flash-lite', ' Low '), { thinkingLevel: 'low' });
+  assert.equal(geminiThinkingConfig('gemini-3.5-flash-lite', 'default'), undefined);
+  assert.throws(() => geminiThinkingConfig('gemini-3.5-flash-lite', 'turbo'), /GEMINI_THINKING_LEVEL/);
+});
+
+test('errors: nested Gemini API errors become one readable line', () => {
+  const inner = JSON.stringify({ error: { code: 400, message: 'Request contains an invalid argument.', status: 'INVALID_ARGUMENT' } }, null, 2);
+  const err = Object.assign(new Error(JSON.stringify({ error: { message: inner, code: 400, status: 'Bad Request' } })), { status: 400 });
+  const { userMessage, details } = describeProviderError(err, { name: 'gemini', model: 'gemini-3.5-flash-lite' });
+  assert.equal(userMessage, 'gemini rejected the request (400 INVALID_ARGUMENT): Request contains an invalid argument.');
+  assert.equal(details.model, 'gemini-3.5-flash-lite');
+});
+
+test('errors: Anthropic API errors and plain errors', () => {
+  const api = Object.assign(new Error('400 ...'), { status: 400, error: { error: { type: 'invalid_request_error', message: 'max_tokens too large' } } });
+  assert.equal(describeProviderError(api, { name: 'claude', model: 'm' }).userMessage,
+    'claude rejected the request (400 invalid_request_error): max_tokens too large');
+  assert.equal(describeProviderError(new Error('socket hang up'), { name: 'custom', model: 'm' }).userMessage,
+    'custom failed: socket hang up');
 });

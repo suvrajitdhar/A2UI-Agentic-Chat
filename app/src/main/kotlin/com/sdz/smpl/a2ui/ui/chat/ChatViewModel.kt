@@ -12,6 +12,7 @@ import com.sdz.smpl.a2ui.domain.usecase.SendClientMessageUseCase
 import com.sdz.smpl.a2ui.domain.usecase.SetAgentModeUseCase
 import com.sdz.smpl.a2ui.domain.usecase.StartNewConversationUseCase
 import com.sdz.smpl.a2ui.ui.a2ui.A2uiRenderer
+import com.sdz.smpl.a2ui.util.AppLog
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
@@ -115,6 +116,8 @@ class ChatViewModel(
 
     private fun sendText(text: String) {
         if (text.isBlank() || composer.value.isAgentWorking) return
+        AppLog.i(TAG, "user message (${text.trim().length} chars)")
+        AppLog.d(TAG, "user message: ${text.trim()}")
         timeline.update { it.addUserMessage(text.trim()) }
         composer.update { it.copy(input = "") }
         runTurn { sendChatMessage(text, renderer.capabilitiesMetadata) }
@@ -134,6 +137,7 @@ class ChatViewModel(
     }
 
     private fun resetConversation() {
+        AppLog.i(TAG, "new conversation: cancelling ${activeTurns.size} turn(s), clearing surfaces")
         activeTurns.toList().forEach(Job::cancel)
         renderer.clear()
         startNewConversation()
@@ -154,6 +158,7 @@ class ChatViewModel(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    AppLog.e(TAG, "turn failed: ${e::class.simpleName}: ${e.message}", e)
                     timeline.update { it.addError(e.message ?: e::class.simpleName.orEmpty()) }
                 } finally {
                     composer.update { it.copy(isAgentWorking = false, statusText = null) }
@@ -176,7 +181,10 @@ class ChatViewModel(
                 composer.update { it.copy(statusText = null) }
             }
             is AgentEvent.Status -> composer.update { it.copy(statusText = event.text) }
-            is AgentEvent.Failure -> timeline.update { it.addError(event.message) }
+            is AgentEvent.Failure -> {
+                AppLog.w(TAG, "agent reported a failure: ${event.message}")
+                timeline.update { it.addError(event.message) }
+            }
             is AgentEvent.TurnComplete -> Unit
         }
     }
@@ -198,6 +206,7 @@ class ChatViewModel(
     }
 
     private companion object {
+        const val TAG = "Chat"
         const val STOP_TIMEOUT_MILLIS = 5_000L
     }
 }

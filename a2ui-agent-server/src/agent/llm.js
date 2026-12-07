@@ -9,6 +9,8 @@ import {
 } from '../a2ui.js';
 import { buildSystemPrompt } from './prompt.js';
 import { selectProvider } from './providers/index.js';
+import { describeProviderError } from './providers/errors.js';
+import { logger, clip } from '../log.js';
 
 const MAX_REPAIRS = 2;
 const MAX_HISTORY = 16; // even, so history always starts with a user turn
@@ -22,6 +24,9 @@ export const llmAvailable = () => Boolean(provider?.isConfigured());
 /** The active provider and model, e.g. `{ provider: 'claude', model: 'claude-opus-5-5' }`, or null. */
 export const llmInfo = () => (llmAvailable() ? { provider: provider.name, model: provider.model } : null);
 
+/** Non-secret provider settings for the startup log, e.g. `{ thinking: { thinkingLevel: 'minimal' } }`. */
+export const llmSettings = () => provider?.settings ?? {};
+
 /**
  * Runs one agent turn for `userText`, streaming results to `out`.
  * Up to MAX_REPAIRS extra attempts are made: after each attempt, rejected lines and incomplete component trees
@@ -29,10 +34,11 @@ export const llmInfo = () => (llmAvailable() ? { provider: provider.name, model:
  * `userText` may be plain chat, or a prefixed system note: "[UI action] …", "[Client error] …".
  */
 export async function runLlmTurn(session, userText, out) {
+  const log = logger('llm', session.id);
   let input = userText;
   for (let attempt = 0; attempt <= MAX_REPAIRS && !out.closed; attempt++) {
     out.status(attempt === 0 ? 'Thinking…' : 'Fixing a few components…');
-    const { rejected, touched, raw } = await streamOnce(session, input, out);
+    const { rejected, touched, raw } = await streamOnce(session, input, out, attempt, log);
     pushHistory(session, input, raw);
 
     const problems = [...rejected];
@@ -41,7 +47,7 @@ export async function runLlmTurn(session, userText, out) {
       if (surface) problems.push(...checkTree(surface.components).map((p) => `surface "${sid}": ${p}`));
     }
     if (!problems.length) return;
-    console.warn(`[llm] repair ${attempt + 1}:`, problems);
+    log.warn(`attempt ${attempt + 1}: ${problems.length} problem(s), asking for a repair:\n  - ${problems.map((p) => clip(p, 400)).join('\n  - ')}`);
     input = `[Server validation] These lines were rejected or left the UI incomplete:\n- ${problems.join('\n- ')}\n`
       + 'Emit ONLY the corrected A2UI lines (no "say" line). Do not re-create surfaces that already exist.';
   }
@@ -52,12 +58,18 @@ export async function runLlmTurn(session, userText, out) {
  * immediately (that's what makes the UI appear progressively on the device).
  * Returns { rejected: string[] errors for the repair prompt, touched: Set of surfaceIds updated, raw: model text }.
  */
-async function streamOnce(session, input, out) {
-  const chunks = provider.streamText({
-    system: buildSystemPrompt(session),
-    history: [...session.history, { role: 'user', text: input }],
-    signal: out.signal,
-  });
+async function streamOnce(session, input, out, attempt, log) {
+  const system = buildSystemPrompt(session);
+  const history = [...session.history, { role: 'user', text: input }];
+  const tag = `${provider.name}/${provider.model} attempt ${attempt + 1}`;
+  log.info(`${tag}: request (${history.length} turns, system ${system.length} chars) input: ${clip(input, 200)}`);
+  if (log.debugEnabled) log.debug(`${tag}: system prompt:\n${system}`);
+  const started = Date.now();
+  let firstChunkAt;
+  let lines = 0;
+  let forwarded = 0;
+
+  const chunks = provider.streamText({ system, history, signal: out.signal });
 
   let buf = '';
   let raw = '';
@@ -67,8 +79,14 @@ async function streamOnce(session, input, out) {
   const handleLine = (line) => {
     line = line.trim();
     if (!line || line.startsWith('```')) return;
+    lines++;
     let obj;
-    try { obj = JSON.parse(line); } catch { rejected.push(`not valid JSON: ${line.slice(0, 120)}`); return; }
+    try { obj = JSON.parse(line); } catch (e) {
+      // Include the parser's reason and the line's end: truncated lines and stray characters show up there.
+      const shown = line.length > 200 ? `${line.slice(0, 120)} … ${line.slice(-60)}` : line;
+      rejected.push(`not valid JSON (${e.message}): ${shown}`);
+      return;
+    }
     if (typeof obj.say === 'string') { out.text(obj.say); return; }
     let res = out.a2ui(obj, { owner: 'llm' });
     // One bad component shouldn't block its valid siblings: forward those, repair the rest later.
@@ -81,12 +99,16 @@ async function streamOnce(session, input, out) {
         if (res.ok) res = { ok: false, partial: true, errors };
       }
     }
-    if (res.ok || res.partial) touched.add(surfaceIdOf(obj));
+    if (res.ok || res.partial) { touched.add(surfaceIdOf(obj)); forwarded++; }
     if (!res.ok) rejected.push(res.partial ? res.errors.join('; ') : `${line.slice(0, 200)} -> ${res.errors.join('; ')}`);
   };
 
   try {
     for await (const text of chunks) {
+      if (firstChunkAt === undefined) {
+        firstChunkAt = Date.now();
+        log.info(`${tag}: first chunk after ${firstChunkAt - started}ms`);
+      }
       raw += text;
       buf += text;
       let nl;
@@ -97,8 +119,19 @@ async function streamOnce(session, input, out) {
     }
     handleLine(buf);
   } catch (err) {
-    if (!out.closed) throw err; // aborted by client disconnect -> ignore
+    if (out.closed) { // aborted by client disconnect -> ignore
+      log.info(`${tag}: client disconnected after ${Date.now() - started}ms; stopped the model stream`);
+      return { rejected, touched, raw };
+    }
+    const { userMessage, details } = describeProviderError(err, provider);
+    log.error(`${tag}: failed after ${Date.now() - started}ms:`, details);
+    if (log.debugEnabled) log.debug(`${tag}: original error:`, err);
+    throw new Error(userMessage, { cause: err });
   }
+  log.info(`${tag}: done in ${Date.now() - started}ms: ${raw.length} chars, ${lines} lines, `
+    + `${forwarded} UI messages forwarded, ${rejected.length} rejected`);
+  if (!raw.trim()) log.warn(`${tag}: the model returned an empty reply`);
+  if (log.debugEnabled) log.debug(`${tag}: raw model output:\n${raw}`);
   return { rejected, touched, raw };
 }
 

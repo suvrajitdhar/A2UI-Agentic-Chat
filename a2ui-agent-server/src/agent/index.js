@@ -1,6 +1,7 @@
 // Routes a chat turn or a client event (action / error) to the scripted demos or the LLM agent.
 import { llmAvailable, runLlmTurn } from './llm.js';
 import { matchScripted, runScripted, handleScriptedAction, handleScriptedError } from './scripted.js';
+import { logger } from '../log.js';
 
 // Agent modes:
 //   hybrid – scripted demos for known prompts, LLM for everything else
@@ -34,7 +35,7 @@ export async function handleAction(session, action, out) {
 }
 
 export async function handleClientError(session, error, out) {
-  console.warn('[client error]', error);
+  logger('client', session.id).warn(`app reported ${error?.code} on surface "${error?.surfaceId}": ${error?.message}`, error?.context ?? '');
   const surface = session.surfaces.get(error.surfaceId);
   if (!surface) return out.text(`The app reported an error on an unknown surface: ${error.message}`);
   surface.repairs = (surface.repairs ?? 0) + 1;

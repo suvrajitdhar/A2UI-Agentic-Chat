@@ -89,7 +89,7 @@ text chunks, and the prompt, parsing, validation and repair loop are shared. `GE
 
 | Provider | Variables | Notes |
 |---|---|---|
-| `gemini` | `GEMINI_API_KEY` (required), `GEMINI_MODEL` (default `gemini-2.5-flash`) | Official `@google/genai` SDK; thinking disabled for latency |
+| `gemini` | `GEMINI_API_KEY` (required), `GEMINI_MODEL` (default `gemini-2.5-flash`), `GEMINI_THINKING_LEVEL` (Gemini 3.x+: `minimal` default, `low`, `medium`, `high`, `default`) | Official `@google/genai` SDK. Gemini 2.x runs with thinking off (`thinkingBudget: 0`); Gemini 3.x+ uses `thinkingLevel` instead, because it rejects `thinkingBudget: 0` with 400 INVALID_ARGUMENT |
 | `claude` | `ANTHROPIC_API_KEY`, `CLAUDE_MODEL` (default `claude-opus-5-5`), `CLAUDE_EFFORT` (default `low`) | Official `@anthropic-ai/sdk`. With `LLM_PROVIDER=claude`, the SDK's credential lookup is trusted (`ANTHROPIC_AUTH_TOKEN` or an `ant auth login` profile also work). Server-side refusal fallbacks are on: if Claude's safety classifiers decline, the API retries on a recommended model in the same stream |
 | `custom` | `CUSTOM_LLM_BASE_URL` + `CUSTOM_LLM_MODEL` (required), `CUSTOM_LLM_API_KEY`, `CUSTOM_LLM_TEMPERATURE` | Any **OpenAI-compatible** `/chat/completions` streaming endpoint: Ollama (`http://localhost:11434/v1`), LM Studio, vLLM, llama.cpp server, OpenRouter, OpenAI, Azure OpenAI |
 
@@ -137,3 +137,20 @@ In-memory sessions, no authentication, a single process, and no SSE resume. See
 - A2UI catalogs and negotiation: https://a2ui.org/concepts/catalogs/
 - Compose A2UI renderer guide: https://developer.android.com/develop/ui/compose/agentic
 - Release notes: [a2ui-compose](https://developer.android.com/jetpack/androidx/releases/a2ui-compose) · [a2ui](https://developer.android.com/jetpack/androidx/releases/a2ui)
+
+## Debugging
+
+Server (`.env`):
+
+- `LOG_LEVEL=info` (default) logs each request with status and duration, each turn, and each LLM call (model, time to first chunk, size, rejected lines, provider errors). Lines are tagged `[area <session>]`, so `grep 3f2a9c1e` follows one conversation.
+- `LOG_LEVEL=debug` also prints request bodies, the system prompt, the raw model output and error stacks.
+- `LOG_SSE=1` (or `pretty`) prints every event sent to the app.
+
+App (debug builds): every log tag starts with `A2UI/` (`App`, `Http`, `Chat`, `Render`, `Checks`):
+
+```bash
+adb logcat -v time | grep ' A2UI/'
+```
+
+Release builds keep only info/warning/error lines, without payloads.
+

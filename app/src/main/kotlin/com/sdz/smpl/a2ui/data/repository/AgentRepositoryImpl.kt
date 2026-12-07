@@ -9,6 +9,7 @@ import com.sdz.smpl.a2ui.domain.model.AgentMode
 import com.sdz.smpl.a2ui.domain.model.ClientMessage
 import com.sdz.smpl.a2ui.domain.model.ServerStatus
 import com.sdz.smpl.a2ui.domain.repository.AgentRepository
+import com.sdz.smpl.a2ui.util.AppLog
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
@@ -69,6 +70,7 @@ class AgentRepositoryImpl(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            AppLog.w("Http", "server status unavailable at ${api.baseUrl}: ${e::class.simpleName}: ${e.message}")
             Result.failure(e)
         }
     }

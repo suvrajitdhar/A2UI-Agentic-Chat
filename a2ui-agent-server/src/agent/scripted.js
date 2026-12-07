@@ -25,6 +25,18 @@ const usd = (path) => ({ call: 'formatCurrency', args: { value: { path }, curren
 /** A check rule: the input shows `message` (and a Button is disabled) while the value at `path` is empty. */
 const required = (path, message) => ({ condition: { call: 'required', args: { value: { path } } }, message });
 const label = (id, text) => ({ id, component: 'Text', text });
+const MAX_GUESTS = 8;
+/** Guests field checks; also gate "Find stays" so an empty/invalid count can't be submitted. */
+const GUEST_CHECKS = [
+  required('/guests', 'Enter number of guests'),
+  { condition: { call: 'regex', args: { value: { path: '/guests' }, pattern: `^[1-${MAX_GUESTS}]$` } },
+    message: `1–${MAX_GUESTS} guests` },
+];
+/** Server-side guard: the client checks are advisory, so never trust the submitted value. */
+const parseGuests = (raw) => {
+  const n = Math.round(Number(raw));
+  return Number.isFinite(n) && n >= 1 ? Math.min(n, MAX_GUESTS) : 2;
+};
 /**
  * A Button needs a separate child component for its label, so this returns two components:
  * the Button `id` and its Text `id-label`. `action` is the `event` object ({name, context}).
@@ -115,8 +127,10 @@ const FLOWS = {
     ]));
     await sleep(400, s);
     send(out, updateComponents('trip', [
+      // `regex`, not `numeric`: in androidx.a2ui 1.0.0-alpha02 `numeric` throws on "" (an emptied field),
+      // which crashes the client's TextField. `regex` takes a string, so "" simply fails the check.
       { id: 'trip-guests', component: 'TextField', label: 'Guests', variant: 'number', value: { path: '/guests' },
-        checks: [{ condition: { call: 'numeric', args: { value: { path: '/guests' }, min: 1, max: 8 } }, message: '1–8 guests' }] },
+        checks: GUEST_CHECKS },
       { id: 'trip-budget', component: 'Slider', label: 'Nightly budget', min: 50, max: 500, value: { path: '/budget' } },
       // Re-formats on every slider move: client-side function + fine-grained recomposition.
       { id: 'trip-budget-value', component: 'Text', text: usd('/budget'), variant: 'h4' },
@@ -129,7 +143,7 @@ const FLOWS = {
         name: 'search_stays',
         context: { destination: { path: '/destination' }, checkIn: { path: '/checkIn' }, checkOut: { path: '/checkOut' },
           guests: { path: '/guests' }, budget: { path: '/budget' }, vibes: { path: '/vibes' } },
-      }, { variant: 'primary', checks: [required('/checkIn', 'Pick a check-in date')] }),
+      }, { variant: 'primary', checks: [required('/checkIn', 'Pick a check-in date'), ...GUEST_CHECKS] }),
     ]));
     send(out, updateDataModel('trip', '/', {
       destination, checkIn: '2026-12-18', checkOut: '2026-12-21', guests: '2', budget: 180, vibes: ['beach', 'food'],
@@ -188,6 +202,7 @@ const ACTIONS = {
   async search_stays(action, session, out) {
     const ctx = action.context ?? {};
     const budget = Number(ctx.budget) || 180;
+    const guests = parseGuests(ctx.guests);
     const nights = Math.max(1, Math.round((Date.parse(ctx.checkOut) - Date.parse(ctx.checkIn)) / 86_400_000) || 3);
     const stays = STAYS.map((x) => ({
       id: x.id, name: x.name, area: x.area, rating: x.rating,
@@ -214,7 +229,7 @@ const ACTIONS = {
     send(out, updateDataModel('stays', '/stays', stays));
     send(out, updateDataModel('stays', '/count', stays.length));
     send(out, updateComponents('stays', stays.flatMap(stayCard)));
-    session.trip = { nights };
+    session.trip = { nights, guests };
     out.text('Here are three picks within your budget.');
   },
 

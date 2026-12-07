@@ -91,4 +91,46 @@ class AppA2uiCatalogTest {
         controller.waitForIdle()
         onNodeWithText("6").assertIsDisplayed()
     }
+
+    /**
+     * Regression: clearing a number field guarded by a `numeric` check crashed the app, because
+     * the library's `numeric` throws on `""` and TextField then fails `checkNotNull(checks)`.
+     * With the lenient catalog the check just fails and shows its message.
+     */
+    @Test
+    fun textField_numericCheck_doesNotCrashWhenCleared() = runComposeUiTest {
+        val controller = A2uiTestController(
+            catalog = catalog,
+            initialComponents = listOf(
+                A2uiComponentPayload(
+                    id = "root",
+                    type = "TextField",
+                    properties = mapOf(
+                        "label" to "Guests",
+                        "variant" to "number",
+                        "value" to mapOf("path" to "/guests"),
+                        "checks" to listOf(
+                            mapOf(
+                                "condition" to mapOf(
+                                    "call" to "numeric",
+                                    "args" to mapOf("value" to mapOf("path" to "/guests"), "min" to 1, "max" to 8),
+                                ),
+                                "message" to "1–8 guests",
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+            initialData = mapOf("guests" to "2"),
+        )
+        val surface = controller.start()
+        setContent { A2uiTestSurface(surface) }
+
+        onNodeWithText("2").performTextReplacement("")
+        waitForIdle()
+        controller.waitForIdle()
+
+        assertEquals("", controller.getRawData("/guests"))
+        onNodeWithText("1–8 guests").assertIsDisplayed()
+    }
 }

@@ -11,9 +11,11 @@ import androidx.a2ui.model.protocol.A2uiClientEventMessage
 import androidx.a2ui.model.protocol.A2uiClientToServerMessage
 import androidx.a2ui.model.protocol.A2uiDeleteSurfaceMessage
 import com.sdz.smpl.a2ui.domain.model.ClientMessage
+import com.sdz.smpl.a2ui.util.AppLog
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 
 /**
  * Thin adapter around the Compose A2UI renderer (`A2uiMessageParser` + `A2uiMessageProcessor`).
@@ -49,7 +51,9 @@ class A2uiRenderer(private val catalog: A2uiCatalog) {
      * This is a hot flow without replay: start collecting before rendering anything (for example
      * with `CoroutineStart.UNDISPATCHED`) so no event is missed.
      */
-    val outboundMessages: Flow<ClientMessage> = processor.outboundEvents.map { it.toClientMessage() }
+    val outboundMessages: Flow<ClientMessage> = processor.outboundEvents
+        .map { it.toClientMessage() }
+        .onEach(::logOutbound)
 
     /**
      * Runs the processing loop. Suspends until the calling coroutine is cancelled.
@@ -65,11 +69,30 @@ class A2uiRenderer(private val catalog: A2uiCatalog) {
      *
      * @param json one message, e.g. `{"version":"v0.9","updateComponents":{…}}`.
      */
-    fun render(json: String) = processor.processInput(parser, json)
+    fun render(json: String) {
+        AppLog.d(TAG, "render: ${AppLog.clip(json, 1_000)}")
+        processor.processInput(parser, json)
+    }
 
     /** Removes every live surface, e.g. when starting a new conversation. */
     fun clear() {
         surfaces.value.forEach { surface -> processor.processMessage(A2uiDeleteSurfaceMessage(surface.id)) }
+    }
+
+    /** Client errors are always logged: they are how a broken component shows up on the device. */
+    private fun logOutbound(message: ClientMessage) = when (message) {
+        is ClientMessage.UserAction -> {
+            AppLog.i(TAG, "action '${message.name}' from ${message.surfaceId}/${message.sourceComponentId}")
+            AppLog.d(TAG, "action context: ${message.context}")
+        }
+        is ClientMessage.ClientError -> AppLog.w(
+            TAG,
+            "client error ${message.code} on surface ${message.surfaceId}: ${message.message} context=${message.context}",
+        )
+    }
+
+    private companion object {
+        const val TAG = "Render"
     }
 
     /** Maps the library's outbound message types to the domain model. */

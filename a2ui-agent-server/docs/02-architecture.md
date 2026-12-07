@@ -329,7 +329,7 @@ Details worth knowing:
 
 - Streamed chunks don't respect line boundaries, so a line may arrive in several pieces. The buffer handles that.
 - Lines starting with a code fence (```` ``` ````) are ignored, because models sometimes add them.
-- `thinkingConfig: { thinkingBudget: 0 }` minimizes time to the first component (latency matters for the demo).
+- `thinkingConfig: { thinkingLevel: 'low' }` minimizes time to the first component (latency matters for the demo).
 - Prompts are prefixed with `[UI action]`, `[Client error]` or `[Server validation]` so the model knows why it is
   being called. The system prompt explains each prefix.
 
