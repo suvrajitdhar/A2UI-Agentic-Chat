@@ -45,5 +45,6 @@ export async function handleClientError(session, error, out) {
   if (surface.owner === 'scripted') return handleScriptedError(error, session, out);
   if (!llmAvailable()) return out.text(`Client error: ${error.message}`);
   return runLlmTurn(session, `[Client error] ${JSON.stringify(error)}\n`
-    + `Offending surface components: ${JSON.stringify([...surface.components.values()])}`, out);
+    + `Offending surface components: ${JSON.stringify([...surface.components.values()])}\n`
+    + `Current data model of "${error.surfaceId}": ${JSON.stringify(surface.dataModel ?? {})}`, out);
 }

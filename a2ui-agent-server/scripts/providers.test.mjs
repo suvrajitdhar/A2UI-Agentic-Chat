@@ -201,3 +201,24 @@ test('errors: Anthropic API errors and plain errors', () => {
   assert.equal(describeProviderError(new Error('socket hang up'), { name: 'custom', model: 'm' }).userMessage,
     'custom failed: socket hang up');
 });
+
+test('bindings: ChoicePicker data is coerced to a string array', async () => {
+  const { stringListPaths, coerceDataModelValue } = await import('../src/bindings.js');
+  const paths = stringListPaths([
+    { id: 'destination', component: 'ChoicePicker', variant: 'mutuallyExclusive', value: { path: '/destination' } },
+    { id: 'vibes', component: 'ChoicePicker', value: { path: '/prefs/vibes' } },
+    { id: 'tmpl', component: 'ChoicePicker', value: { path: 'relative' } }, // List template: left alone
+    { id: 'name', component: 'TextField', value: { path: '/name' } },
+  ]);
+  assert.deepEqual([...paths], ['/destination', '/prefs/vibes']);
+
+  const input = { destination: 'orlando', prefs: { vibes: ['beach'] }, name: 'Ann' };
+  const root = coerceDataModelValue('/', input, paths);
+  assert.deepEqual(root.value, { destination: ['orlando'], prefs: { vibes: ['beach'] }, name: 'Ann' });
+  assert.deepEqual(root.fixed, ['/destination']);
+  assert.equal(input.destination, 'orlando', 'caller object is not mutated');
+
+  assert.deepEqual(coerceDataModelValue('/destination', 'miami', paths).value, ['miami']);
+  assert.deepEqual(coerceDataModelValue('/prefs', { vibes: 'food' }, paths).value, { vibes: ['food'] });
+  assert.deepEqual(coerceDataModelValue('/name', 'Bob', paths).fixed, []);
+});

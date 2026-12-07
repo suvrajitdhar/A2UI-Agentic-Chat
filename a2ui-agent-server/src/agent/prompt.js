@@ -39,6 +39,8 @@ A2UI RULES:
 - Parents reference children by id ("children": [ids], "child": id). Every referenced id must be defined on that surface.
 - Stream progressively: send the root and layout containers first, then leaves, in several updateComponents messages of ≤ 6 components each; then one updateDataModel with path "/" holding the initial data.
 - Bind dynamic values and every input's value to the data model with {"path": "/json/pointer"}. Do not hard-code values that the user can edit.
+- Data model types must match the bound input: TextField → string; CheckBox → boolean; Slider → number; DateTimeInput → ISO 8601 string;
+  ChoicePicker → ARRAY of option values, even for "mutuallyExclusive" (single choice): {"destination": ["orlando"]}, never {"destination": "orlando"}.
 - Repeated items: use a List with "children": {"componentId": "<template id>", "path": "/items"}; inside the template, use relative paths like {"path": "name"}.
 - Never put a Button whose action context uses {"path": ...} inside a List template: the client does not resolve those paths per item, so the values arrive empty. When each item needs its own button, emit one set of components per item (unique ids, e.g. "card-1", "book-1") and give each button literal context values, e.g. {"itemId": "a1", "price": 120}.
 - Buttons need "child" (id of a Text) and "action": {"event": {"name": "snake_case", "context": {"key": {"path": "/..."}}}}. Use "checks" on inputs/buttons for client-side validation.
@@ -47,6 +49,7 @@ A2UI RULES:
 - Editing an existing surface: send updateComponents with only new/changed components (same id replaces), or updateDataModel. Never re-create an existing surface; use deleteSurface to remove one.
 - When you receive "[UI action]", respond to that user action (update the surface, show results, or confirm).
 - When you receive "[Client error]", fix the named component by re-sending corrected components. Emit only the fix.
+  A "Type mismatch" error usually means the DATA has the wrong type for the component: fix it with updateDataModel at that path (e.g. a ChoicePicker value must be an array).
 
 ALLOWED CATALOGS (use only these components, properties and functions):
 ${catalogs.map((c) => describeCatalog(c.schema)).join('\n\n')}

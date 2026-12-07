@@ -7,7 +7,8 @@
 //          error  – {"message": "..."} turn failed
 //          done   – {"sessionId": "..."} turn complete; the server closes the stream
 import { applyToSession } from './session.js';
-import { validateServerMessage, messageKind, surfaceIdOf, BASIC_CATALOG_ID } from './a2ui.js';
+import { validateServerMessage, messageKind, surfaceIdOf, BASIC_CATALOG_ID, updateDataModel } from './a2ui.js';
+import { stringListPaths, coerceDataModelValue, readPointer } from './bindings.js';
 import { logger, clip } from './log.js';
 
 const HEARTBEAT_MS = 15_000;
@@ -74,6 +75,15 @@ export function openSse(req, res, session) {
       if (kind === 'createSurface' && surface) {
         return reject([`surface "${sid}" already exists; use updateComponents or deleteSurface first`]);
       }
+      // Data written for a ChoicePicker must be a string array; wrap scalars ("orlando" -> ["orlando"]).
+      if (kind === 'updateDataModel' && surface && 'value' in msg.updateDataModel) {
+        const body = msg.updateDataModel;
+        const { value, fixed } = coerceDataModelValue(body.path ?? '/', body.value, stringListPaths(surface.components.values()));
+        if (fixed.length) {
+          log.warn(`surface "${sid}": wrapped scalar value(s) in an array for ChoicePicker binding(s) ${fixed.join(', ')}`);
+          msg = { ...msg, updateDataModel: { ...body, value } };
+        }
+      }
       const catalogId = kind === 'createSurface' ? msg.createSurface.catalogId : surface?.catalogId;
       if (!skipValidation) {
         const v = validateServerMessage(msg, { catalogId: catalogId ?? BASIC_CATALOG_ID });
@@ -82,6 +92,16 @@ export function openSse(req, res, session) {
       if (!write('a2ui', msg)) return { ok: false, errors: ['client disconnected'] };
       stats.a2ui++;
       applyToSession(session, msg, owner);
+      // The other order: a ChoicePicker bound to data that already holds a scalar. Send the fixed value.
+      if (kind === 'updateComponents' && surface) {
+        for (const path of stringListPaths(msg.updateComponents.components ?? [])) {
+          const current = readPointer(surface.dataModel, path);
+          if (typeof current !== 'string' && typeof current !== 'number' && typeof current !== 'boolean') continue;
+          log.warn(`surface "${sid}": ${path} holds a scalar but is bound to a ChoicePicker; sending [${JSON.stringify(String(current))}]`);
+          const fix = updateDataModel(sid, path, [String(current)]);
+          if (write('a2ui', fix)) { stats.a2ui++; applyToSession(session, fix, owner); }
+        }
+      }
       return { ok: true, errors: [] };
     },
 
